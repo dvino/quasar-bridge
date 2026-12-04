@@ -22,7 +22,7 @@ func TestSpeechDeliveryKeepsTextAndRemovesURLFromVoice(t *testing.T) {
 	defer n.Close()
 	p := &nativeRequest{id: "fixture", ctx: t.Context(), ttsID: "tts"}
 	text := "Источник AP ([apnews.com](https://apnews.com/story))."
-	if err := n.deferredPart(p, text, true); err != nil {
+	if err := n.deferredPart(p, text, speechText(text), true); err != nil {
 		t.Fatal(err)
 	}
 	part := sent[0].Server.GetEvent().GetDeferredAliceResponse().GetBaseResponse()
@@ -34,7 +34,7 @@ func TestSpeechDeliveryKeepsTextAndRemovesURLFromVoice(t *testing.T) {
 	if strings.Contains(voice, "apnews.com") {
 		t.Fatalf("address in voice: %q", voice)
 	}
-	if err := n.synthesize(p, text); err != nil {
+	if err := n.synthesize(p, speechText(text)); err != nil {
 		t.Fatal(err)
 	}
 	if got := sent[1].Client.GetEvent().GetTtsGenerate().GetText(); got != voice {

@@ -193,7 +193,8 @@ func (e *Engine) semanticDeviceCommand(ctx context.Context, text string) (RouteD
 	if e.AirPlay != nil && airPlayCommand(text) != "" {
 		return RouteDecision{Route: "airplay", Source: "airplay"}, true
 	}
-	if d, ok := e.policy().match(text); ok {
+	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
+	if d, ok := e.policy().match(text, wakewordTag); ok {
 		if d.Route == "home" || (d.Route == "yandex" && (d.Rule == "speaker_playback" && media || d.Rule == "yandex_services" && (strings.Contains(t, "таймер") || strings.Contains(t, "будильник")))) {
 			return d, true
 		}

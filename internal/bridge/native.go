@@ -51,6 +51,9 @@ type FallbackResolver interface {
 type nativeRequest struct {
 	age                             voiceAge
 	adultMale                       bool
+	audioInput                      []byte
+	audioInputDone                  bool
+	inputWhisper                    bool
 	streaming                       bool
 	listenOnStreamStart             bool
 	partial                         uint32
@@ -123,6 +126,9 @@ func (n *Native) Close() {
 	n.wg.Wait()
 }
 func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byte) error {
+	if k == websocket.MessageBinary {
+		n.collectWhisperAudio(data)
+	}
 	f := wire.Decode(data, wire.ClientToServer)
 	if f.Client == nil || f.Client.GetEvent() == nil {
 		return n.up(ctx, k, data)
@@ -180,6 +186,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			requestLifetime = 180 * time.Second
 		}
 		pctx, cancel := context.WithTimeout(dialogue.WithSpeaker(n.ctx, scope), requestLifetime)
+		if tag := req.GetEventSource().GetId(); e.GetVoiceInput() != nil && tag != "" {
+			pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
+		}
 		pctx = reply.WithPolicy(pctx)
 		playerState := nativePlaybackState(req)
 		pctx = sound.WithPlaybackState(pctx, playerState)
@@ -574,9 +583,26 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			p.ctx = preparer.Prepare(p.ctx)
 		}
 	}
+	audioInput := p.audioInput
+	p.audioInput = nil
+	p.audioInputDone = true
 	text := p.text
 	n.mu.Unlock()
 	n.wg.Go(func() {
+		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
+			inputBytes := len(audioInput)
+			pcm, err := decodeWhisperOpus(audioInput)
+			audioInput = nil
+			if err == nil {
+				m := acousticWhisper(pcm)
+				n.mu.Lock()
+				p.inputWhisper = m.Whisper
+				n.mu.Unlock()
+				slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced)
+			} else {
+				slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", inputBytes, "reason", err.Error())
+			}
+		}
 		if n.DecisionDelay > 0 {
 			select {
 			case <-time.After(n.DecisionDelay):
@@ -616,11 +642,15 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			if result.Route == "recovery" {
 				slog.Warn("native_recovery_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Не удалось запланировать аварийное восстановление. Проверьте журнал Quasar Bridge и выполните восстановление по SSH."
+			} else if result.Route == "diagnostics" {
+				slog.Warn("native_diagnostics_failed", "request", requestTag(p.id), "error", err)
+				result.Answer = "Не удалось изменить сетевой доступ к веб-интерфейсу. Проверьте журнал Quasar Bridge."
 			} else if result.Route == "home" {
 				result.Answer = "Не удалось подтвердить выполнение команды в умном доме."
 			} else if result.Route == "airplay" {
 				result.Answer = "Не удалось изменить состояние AirPlay. Проверьте журнал Quasar Bridge."
 			} else if result.Route == "music" {
+				slog.Warn("native_music_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Не удалось включить музыку с этой страницы."
 			} else {
 				result.Route = "llm"
@@ -706,15 +736,20 @@ func removeRepeatedAcknowledgement(answer, ack string) string {
 
 func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	text := result.Answer
+	voice := text
 	speech := cmp.Or(result.speech, text)
+	if result.Route == "llm" {
+		voice = speechText(voice)
+		speech = speechText(speech)
+	}
 	if p.streaming {
-		return n.finishDeferred(p, text, speech)
+		return n.finishDeferred(p, text, voice, speech)
 	}
 	requestID := p.request.GetHeader().GetRequestId()
 	if requestID == "" {
 		requestID = p.id
 	}
-	answer := &response.TAliceResponseProto{Header: &response.TAliceResponseProto_THeader{RequestId: new(requestID), ResponseId: new(newID()), DialogId: new(p.request.GetHeader().GetDialogId()), SequenceNumber: new(p.request.GetHeader().GetSequenceNumber())}, VoiceResponse: &response.TAliceResponseProto_TVoiceResponse{OutputSpeech: &response.TAliceResponseProto_TVoiceResponse_TOutputSpeech{Text: new(speechText(text))}, HasVoiceResponse: true}, Response: &response.TAliceResponseProto_TResponse{Cards: []*response.TAliceResponseProto_TResponse_TCard{{Type: "simple_text", Text: new(text), CardId: new(newID())}}}}
+	answer := &response.TAliceResponseProto{Header: &response.TAliceResponseProto_THeader{RequestId: new(requestID), ResponseId: new(newID()), DialogId: new(p.request.GetHeader().GetDialogId()), SequenceNumber: new(p.request.GetHeader().GetSequenceNumber())}, VoiceResponse: &response.TAliceResponseProto_TVoiceResponse{OutputSpeech: &response.TAliceResponseProto_TVoiceResponse_TOutputSpeech{Text: new(voice)}, HasVoiceResponse: true}, Response: &response.TAliceResponseProto_TResponse{Cards: []*response.TAliceResponseProto_TResponse_TCard{{Type: "simple_text", Text: new(text), CardId: new(newID())}}}}
 	silentPlayback := n.hasSilentPlayback(p)
 	answer.VoiceResponse.ShouldListen = n.ShouldListen && !silentPlayback && reply.ListeningAllowed(p.ctx)
 	if silentPlayback {
@@ -743,6 +778,10 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 }
 func (n *Native) synthesize(p *nativeRequest, text string) error {
 	text = speechText(text)
+	if p.inputWhisper {
+		text = `<speaker is_whisper="true">` + text
+		slog.Info("tts_whisper_enabled", "request", requestTag(p.id))
+	}
 	if strings.Contains(text, "<speaker") {
 		n.mu.Lock()
 		p.markedTTS = true
