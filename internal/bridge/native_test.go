@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/reply"
 	"quasarbridge/internal/wire"
 )
 
@@ -835,4 +836,29 @@ func TestExclusiveWakeContinuationOnlyForAutomaticListening(t *testing.T) {
 	arm()
 	send("alice", eventsource.TEventSource_Spotter, "yandex")
 	send("stale", eventsource.TEventSource_AutoListen, "yandex")
+}
+
+func TestExclusiveWakeReplyArmsAutomaticContinuation(t *testing.T) {
+	e := &Engine{ExclusiveWakeWord: "яндекс"}
+	ctx := reply.WithPolicy(context.WithValue(t.Context(), wakewordTagKey{}, stationWakewordTag("яндекс")))
+	var outgoing []byte
+	n := NewNative(ctx, func(context.Context, websocket.MessageType, []byte) error { return nil }, func(_ context.Context, _ websocket.MessageType, b []byte) error {
+		outgoing = append([]byte(nil), b...)
+		return nil
+	}, e)
+	defer n.Close()
+	p := &nativeRequest{id: "first", scope: "device:fixture", route: "llm", ctx: ctx, request: &request.TAliceRequestProto{Header: &request.TAliceRequestProto_THeader{}}}
+	if err := n.reply(p, Resolution{Route: "llm", Answer: "Готово"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := wire.Decode(outgoing, wire.ServerToClient).Server.GetEvent().GetAliceResponse()
+	if msg == nil || !msg.GetVoiceResponse().GetShouldListen() {
+		t.Fatal("reply did not request follow-up listening")
+	}
+	n.mu.Lock()
+	continuation := n.continuation
+	n.mu.Unlock()
+	if continuation.scope != "device:fixture" || continuation.tag != stationWakewordTag("яндекс") || !time.Now().Before(continuation.until) {
+		t.Fatalf("follow-up not armed: %+v", continuation)
+	}
 }
