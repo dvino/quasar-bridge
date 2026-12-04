@@ -7,7 +7,6 @@ import (
 	"quasarbridge/internal/companion"
 	"quasarbridge/internal/dialogue"
 	"quasarbridge/internal/llm"
-	"quasarbridge/internal/reply"
 )
 
 func TestExclusiveWakeWordKeepsAliceAndChatGPTSeparate(t *testing.T) {
@@ -27,12 +26,9 @@ func TestExclusiveWakeWordKeepsAliceAndChatGPTSeparate(t *testing.T) {
 	if got := e.Decide(wrong, "погода"); got.Route != "yandex" {
 		t.Fatalf("unknown word: %+v", got)
 	}
-	tagged := reply.WithPolicy(context.WithValue(ctx, wakewordTagKey{}, stationWakewordTag("яндекс")))
+	tagged := context.WithValue(ctx, wakewordTagKey{}, stationWakewordTag("яндекс"))
 	if got := e.Decide(tagged, "Расскажи загадку"); got.Route != "llm" || got.Source != "companion_session" {
 		t.Fatalf("family session: %+v", got)
-	}
-	if reply.ListeningAllowed(tagged) {
-		t.Fatal("follow-up microphone must not reopen without a wake-word tag")
 	}
 	if got := e.Decide(tagged, "Включи сказки"); got.Route != "llm" {
 		t.Fatalf("named assistant: %+v", got)

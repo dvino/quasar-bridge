@@ -794,3 +794,45 @@ func TestNativeExclusiveYandexWordRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestExclusiveWakeContinuationOnlyForAutomaticListening(t *testing.T) {
+	e := &Engine{ExclusiveWakeWord: "яндекс", LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "Ответ", nil })}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	n := NewNative(ctx, func(context.Context, websocket.MessageType, []byte) error { return nil }, func(context.Context, websocket.MessageType, []byte) error { return nil }, e)
+	defer n.Close()
+	decisions := make(chan [2]string, 8)
+	n.OnRoute = func(id, route string) { decisions <- [2]string{id, route} }
+	scope := "connection:" + n.connectionScope
+	tagged := context.WithValue(ctx, wakewordTagKey{}, stationWakewordTag("яндекс"))
+	arm := func() {
+		n.mu.Lock()
+		generation := n.wakeGeneration
+		n.mu.Unlock()
+		n.armWakeContinuation(&nativeRequest{scope: scope, wakeGeneration: generation, route: "llm", ctx: tagged})
+	}
+	send := func(id string, event eventsource.TEventSource_EEvent, want string) {
+		req := &request.TAliceRequestProto{EventSource: &eventsource.TEventSource{Event: event}, Request: &request.TAliceRequestProto_TRequest{Event: &common.TEvent{}}}
+		input := &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: id}, Event: &client.TClientMessage_TEvent_VoiceInput{VoiceInput: req}}
+		if err := n.Client(ctx, websocket.MessageBinary, aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: input}})); err != nil {
+			t.Fatal(err)
+		}
+		result := &server.TServerMessage_TEvent{Header: &header.TEventHeader{RefMessageId: id}, Event: &server.TServerMessage_TEvent_AsrResult{AsrResult: &asr.TAsrResult{EndOfUtt: new(true), Recognition: []*recognition.TAsrRecognition{{Normalized: new("Как дела")}}}}}
+		if err := n.Server(ctx, websocket.MessageBinary, aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: result}})); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-decisions:
+			if got != [2]string{id, want} {
+				t.Fatalf("%s: %v", id, got)
+			}
+		case <-ctx.Done():
+			t.Fatal("route timeout")
+		}
+	}
+	arm()
+	send("follow", eventsource.TEventSource_AutoListen, "llm")
+	arm()
+	send("alice", eventsource.TEventSource_Spotter, "yandex")
+	send("stale", eventsource.TEventSource_AutoListen, "yandex")
+}

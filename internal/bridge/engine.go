@@ -455,11 +455,6 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if exclusiveVoice && wakewordTag != stationWakewordTag(e.ExclusiveWakeWord) {
 		return RouteDecision{Route: "yandex", Source: "exclusive_wake_word"}
 	}
-	if exclusiveVoice {
-		// The station does not guarantee a wake-word tag on a follow-up.
-		// Avoid opening an untagged microphone turn that would go to Yandex.
-		reply.SuppressListening(ctx)
-	}
 	if _, ok := configvoice.DiagnosticsCommand(text); ok {
 		return RouteDecision{Route: "diagnostics", Source: "bridge_diagnostics"}
 	}

@@ -24,6 +24,7 @@ import (
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_generate"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
+	eventsource "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/data/event_source"
 	"google.golang.org/protobuf/proto"
 
 	"quasarbridge/internal/dialogue"
@@ -68,6 +69,8 @@ type nativeRequest struct {
 	input                           []byte
 	id                              string
 	request                         *request.TAliceRequestProto
+	scope                           string
+	wakeGeneration                  uint64
 	text                            string
 	route                           string
 	ctx                             context.Context
@@ -89,7 +92,15 @@ type nativeRequest struct {
 	soundSealed                     bool
 	expires                         *time.Timer
 }
+type wakeContinuation struct {
+	scope string
+	tag   string
+	until time.Time
+}
+
 type Native struct {
+	continuation     wakeContinuation
+	wakeGeneration   uint64
 	connectionScope  string
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -186,17 +197,30 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			requestLifetime = 180 * time.Second
 		}
 		pctx, cancel := context.WithTimeout(dialogue.WithSpeaker(n.ctx, scope), requestLifetime)
+		var wakeGeneration uint64
 		if e.GetVoiceInput() != nil {
 			pctx = context.WithValue(pctx, voiceInputKey{}, true)
-			if tag := req.GetEventSource().GetId(); tag != "" {
+			source := req.GetEventSource()
+			tag := source.GetId()
+			auto := source.GetEvent() == eventsource.TEventSource_AutoListen || source.GetEvent() == eventsource.TEventSource_LazyAutoListen
+			n.mu.Lock()
+			n.wakeGeneration++
+			wakeGeneration = n.wakeGeneration
+			if tag == "" && auto && n.continuation.scope == scope && time.Now().Before(n.continuation.until) {
+				tag = n.continuation.tag
+			}
+			n.continuation = wakeContinuation{}
+			n.mu.Unlock()
+			if tag != "" {
 				pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
 			}
+			slog.Info("native_voice_source", "request", requestTag(id), "event", source.GetEvent().String(), "followup", auto, "tagged", tag != "")
 		}
 		pctx = reply.WithPolicy(pctx)
 		playerState := nativePlaybackState(req)
 		pctx = sound.WithPlaybackState(pctx, playerState)
 		slog.Info("native_player_state", "request", requestTag(id), "present", playerState.Present, "player_state", playerState.PlayerState, "offset_known", playerState.OffsetKnown, "offset_ms", playerState.OffsetMS, "has_stream", playerState.StreamID != "", "stream_tag", requestTag(playerState.StreamID))
-		p := &nativeRequest{id: id, request: proto.Clone(req).(*request.TAliceRequestProto), text: req.GetRequest().GetEvent().GetText(), ctx: pctx, cancel: cancel}
+		p := &nativeRequest{id: id, scope: scope, wakeGeneration: wakeGeneration, request: proto.Clone(req).(*request.TAliceRequestProto), text: req.GetRequest().GetEvent().GetText(), ctx: pctx, cancel: cancel}
 		p.ctx = sound.WithPlayer(p.ctx, func(ctx context.Context, request sound.Request) error {
 			return n.queueSound(ctx, p, request)
 		})
@@ -619,7 +643,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				n.mu.Lock()
-				p.listenOnStreamStart = decision.keepDialogue || decision.Source == "dialogue_session" || decision.Source == "companion_session" || decision.Source == "dialogue_retry"
+				p.listenOnStreamStart = decision.Source == "exclusive_wake_word" || decision.keepDialogue || decision.Source == "dialogue_session" || decision.Source == "companion_session" || decision.Source == "dialogue_retry"
 				p.progressSpeech = decision.classification.Ack
 				n.mu.Unlock()
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
@@ -737,6 +761,21 @@ func removeRepeatedAcknowledgement(answer, ack string) string {
 	return answer
 }
 
+// Only a tagged local answer can authorize one subsequent automatic listen.
+// A new explicit activation revokes it; the short lifetime bounds stale turns.
+func (n *Native) armWakeContinuation(p *nativeRequest) {
+	tag, _ := p.ctx.Value(wakewordTagKey{}).(string)
+	engine, ok := n.resolver.(*Engine)
+	if !ok || engine.ExclusiveWakeWord == "" || tag != stationWakewordTag(engine.ExclusiveWakeWord) || p.scope == "" || p.route != "llm" || !reply.ListeningAllowed(p.ctx) {
+		return
+	}
+	n.mu.Lock()
+	if p.wakeGeneration == n.wakeGeneration {
+		n.continuation = wakeContinuation{scope: p.scope, tag: tag, until: time.Now().Add(2 * time.Minute)}
+	}
+	n.mu.Unlock()
+}
+
 func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	text := result.Answer
 	voice := text
@@ -772,6 +811,9 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	}
 	if err := n.down(p.ctx, websocket.MessageBinary, b); err != nil {
 		return err
+	}
+	if answer.VoiceResponse.ShouldListen {
+		n.armWakeContinuation(p)
 	}
 	n.captureDelivered(p, text, true, silentPlayback || len(answer.Response.Directives) > 0, true)
 	if silentPlayback {

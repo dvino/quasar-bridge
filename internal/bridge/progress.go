@@ -144,6 +144,9 @@ func (n *Native) deferredPart(p *nativeRequest, text, voice string, last bool) e
 	if err := n.down(p.ctx, websocket.MessageBinary, b); err != nil {
 		return err
 	}
+	if last && base.ShouldListen {
+		n.armWakeContinuation(p)
+	}
 	n.captureDelivered(p, text, last, len(base.Directives) > 0, true)
 	return nil
 }
