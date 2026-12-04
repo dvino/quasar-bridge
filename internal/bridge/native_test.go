@@ -762,3 +762,35 @@ func TestExistingNativeSessionUsesReloadedRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeExclusiveYandexWordRouting(t *testing.T) {
+	e := &Engine{ExclusiveWakeWord: "яндекс", LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "Готово", nil })}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	n := NewNative(ctx, func(context.Context, websocket.MessageType, []byte) error { return nil }, func(context.Context, websocket.MessageType, []byte) error { return nil }, e)
+	defer n.Close()
+	decisions := make(chan [2]string, 2)
+	n.OnRoute = func(id, route string) { decisions <- [2]string{id, route} }
+	for _, tc := range []struct{ id, tag, want string }{{"alisa", "", "yandex"}, {"yandex", "3cd83f59-d946-5c1e-92d7-d3c1f783829b", "llm"}} {
+		req := &request.TAliceRequestProto{Request: &request.TAliceRequestProto_TRequest{Event: &common.TEvent{}}}
+		if tc.tag != "" {
+			req.EventSource = &eventsource.TEventSource{Id: new(tc.tag)}
+		}
+		input := &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: tc.id}, Event: &client.TClientMessage_TEvent_VoiceInput{VoiceInput: req}}
+		if err := n.Client(ctx, websocket.MessageBinary, aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: input}})); err != nil {
+			t.Fatal(err)
+		}
+		result := &server.TServerMessage_TEvent{Header: &header.TEventHeader{RefMessageId: tc.id}, Event: &server.TServerMessage_TEvent_AsrResult{AsrResult: &asr.TAsrResult{EndOfUtt: new(true), Recognition: []*recognition.TAsrRecognition{{Normalized: new("Как дела")}}}}}
+		if err := n.Server(ctx, websocket.MessageBinary, aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: result}})); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-decisions:
+			if got != [2]string{tc.id, tc.want} {
+				t.Fatalf("got %v want %s", got, tc.want)
+			}
+		case <-ctx.Done():
+			t.Fatal("route timeout")
+		}
+	}
+}

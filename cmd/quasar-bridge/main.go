@@ -207,7 +207,7 @@ func main() {
 	}}
 	logs := new(journal.Writer)
 	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
-	engine := &bridge.Engine{LLM: lc, SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
+	engine := &bridge.Engine{LLM: lc, ExclusiveWakeWord: strings.TrimSpace(os.Getenv("QUASAR_EXCLUSIVE_WAKE_WORD")), SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	if err := configureCompanion(engine, lc); err != nil {
 		slog.Error("companion configuration rejected", "error", err)
 		os.Exit(1)

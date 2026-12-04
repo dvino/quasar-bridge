@@ -36,6 +36,8 @@ type MusicStarter interface {
 	CanStartMusic(string) bool
 	StartMusic(context.Context, string) (string, error)
 }
+type voiceInputKey struct{}
+
 type Engine struct {
 	TTSMarkup             bool
 	Configuration         bool
@@ -58,6 +60,7 @@ type Engine struct {
 	SelectDialogueModels bool
 	DialogueModels       map[string]string
 	SystemPrompt         string
+	ExclusiveWakeWord    string
 	Diagnostics          func(context.Context, bool) (string, error)
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
@@ -419,6 +422,7 @@ func IsRefusal(text string) bool             { return builtInRouting.isRefusal(t
 
 // DecideWithWakeWord supplies the same activation tag as a speaker session.
 func (e *Engine) DecideWithWakeWord(ctx context.Context, text, word string) RouteDecision {
+	ctx = context.WithValue(ctx, voiceInputKey{}, true)
 	if word != "" {
 		ctx = context.WithValue(ctx, wakewordTagKey{}, stationWakewordTag(word))
 	}
@@ -445,6 +449,17 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if configvoice.RecoveryAction(text) != "" {
 		return RouteDecision{Route: "recovery", Source: "bridge_recovery"}
 	}
+	voiceInput, _ := ctx.Value(voiceInputKey{}).(bool)
+	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
+	exclusiveVoice := voiceInput && e.ExclusiveWakeWord != ""
+	if exclusiveVoice && wakewordTag != stationWakewordTag(e.ExclusiveWakeWord) {
+		return RouteDecision{Route: "yandex", Source: "exclusive_wake_word"}
+	}
+	if exclusiveVoice {
+		// The station does not guarantee a wake-word tag on a follow-up.
+		// Avoid opening an untagged microphone turn that would go to Yandex.
+		reply.SuppressListening(ctx)
+	}
 	if _, ok := configvoice.DiagnosticsCommand(text); ok {
 		return RouteDecision{Route: "diagnostics", Source: "bridge_diagnostics"}
 	}
@@ -464,6 +479,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		d, handled := e.semanticConversation(ctx, text, childMode, snapshot, ticket)
 		semanticChoice = d.classification
 		if handled {
+			if exclusiveVoice && d.Route == "yandex" {
+				d.Route, d.Source = "llm", "exclusive_wake_word"
+			}
 			return d
 		}
 	} else if e.ExplicitConversations {
@@ -487,6 +505,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if e.companionRequest(ctx, text) {
 		return RouteDecision{Route: "llm", Source: "companion"}
 	}
+	if exclusiveVoice {
+		return RouteDecision{Route: "llm", Source: "exclusive_wake_word"}
+	}
 	if e.Configuration && configvoice.InConversation(text, snapshot.Messages) {
 		return RouteDecision{Route: "llm", Source: "bridge_configuration"}
 	}
@@ -505,7 +526,6 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
 		return RouteDecision{Route: "playback", Source: "playback"}
 	}
-	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
 	if d, ok := p.match(text, wakewordTag); ok {
 		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
 			d.Route = "music"

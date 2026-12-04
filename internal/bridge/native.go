@@ -186,8 +186,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			requestLifetime = 180 * time.Second
 		}
 		pctx, cancel := context.WithTimeout(dialogue.WithSpeaker(n.ctx, scope), requestLifetime)
-		if tag := req.GetEventSource().GetId(); e.GetVoiceInput() != nil && tag != "" {
-			pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
+		if e.GetVoiceInput() != nil {
+			pctx = context.WithValue(pctx, voiceInputKey{}, true)
+			if tag := req.GetEventSource().GetId(); tag != "" {
+				pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
+			}
 		}
 		pctx = reply.WithPolicy(pctx)
 		playerState := nativePlaybackState(req)
