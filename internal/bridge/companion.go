@@ -122,6 +122,11 @@ func (e *Engine) companionAnswer(ctx context.Context, text string) (Resolution, 
 	if game.seed {
 		e.Companion.Reset(key)
 	}
+	// In an explicitly entered companion session, an unclassified voice may
+	// be the child. Do not override a confidently classified adult.
+	if !classified || age.mode == ageUnknown {
+		ctx = context.WithValue(ctx, voiceAgeKey{}, ageContext{mode: ageChild})
+	}
 	answer, err := e.Companion.AnswerWithMarkup(ctx, e.LLM, key, e.stripModelPrefix(text), source, e.AdultProfile, game.history.Messages, e.ttsInstructions(ctx))
 	e.setSpokenAnswer(ctx, &result, answer)
 	return result, err

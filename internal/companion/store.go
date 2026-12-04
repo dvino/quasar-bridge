@@ -190,6 +190,12 @@ func (s *Store) AnswerWithMarkup(ctx context.Context, client Completer, key, inp
 			profileContext += "\n" + adult.ModelContext(input, history)
 		}
 	}
+	// A family companion session may be the child even when age classification
+	// is uncertain. The parent approved access only for an explicit self-query.
+	childQuery := source != "adult" && asksAboutOwnProfile(input)
+	if childQuery {
+		profileContext = s.profile.allContext()
+	}
 	learned := s.learned
 	s.mu.Unlock()
 	var facts []LearnedFact
@@ -198,6 +204,8 @@ func (s *Store) AnswerWithMarkup(ctx context.Context, client Completer, key, inp
 		scopes := []string{"family"}
 		if source == "child" || source == "adult" {
 			scopes = append(scopes, source)
+		} else if childQuery {
+			scopes = append(scopes, "child")
 		}
 		for _, scope := range scopes {
 			items, err := learned.Snapshot(scope)
@@ -216,7 +224,7 @@ func (s *Store) AnswerWithMarkup(ctx context.Context, client Completer, key, inp
 	if err != nil {
 		return "", err
 	}
-	messages := []llm.Message{{Role: "system", Content: instructions}, {Role: "user", Content: string(data)}}
+	messages := []llm.Message{{Role: "system", Content: instructions + " Личные сведения о собеседнике не перечисляй и не раскрывай без его явной просьбы."}, {Role: "user", Content: string(data)}}
 	if source == "adult" {
 		messages = append(messages, llm.Message{Role: "developer", Content: "Собеседник — взрослый. Говори естественно и без снисходительности, сохраняя правила игры."})
 	}
@@ -224,6 +232,12 @@ func (s *Store) AnswerWithMarkup(ctx context.Context, client Completer, key, inp
 		messages = append(messages, llm.Message{Role: "user", Content: profileContext})
 	}
 	relevant := RelevantFacts(facts, input, history)
+	if childQuery {
+		relevant = facts
+		if len(relevant) > 12 {
+			relevant = relevant[:12]
+		}
+	}
 	if len(relevant) > 0 {
 		data, _ := json.Marshal(struct {
 			Facts []LearnedFact `json:"learned_context"`
@@ -284,19 +298,41 @@ func (s *Store) AnswerWithMarkup(ctx context.Context, client Completer, key, inp
 			return "", ctx.Err()
 		}
 	}
+	// Explicit requests get one more extraction attempt if the first produced
+	// nothing. Never turn an unverified speaker or an opt-out into a write.
+	explicitSave := strings.Contains(strings.ToLower(input), "запомни") && !memoryOptOut(input)
+	if explicitSave && extraction != nil && len(updates) == 0 && ctx.Err() == nil {
+		retryCtx, cancel := context.WithTimeout(llm.WithDefaultModelSelection(ctx), 8*time.Second)
+		retry, retryErr := Extract(retryCtx, client, source, input, facts, history)
+		cancel()
+		if retryErr == nil {
+			updates = retry
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry = s.sessions[key]
 	if ctx.Err() != nil || entry == nil || entry.generation != generation {
 		return "", context.Canceled
 	}
+	saved, saveFailed := false, false
 	if learned != nil && ctx.Err() == nil {
 		for _, scope := range []string{"child", "adult", "family"} {
 			if len(updates[scope]) > 0 {
 				if err := learned.Apply(scope, updates[scope]); err != nil {
 					slog.Warn("companion memory update failed", "scope", scope)
+					saveFailed = true
+				} else {
+					saved = true
 				}
 			}
+		}
+	}
+	if explicitSave {
+		if saved && !saveFailed {
+			result.Speech = "Я сохранила сведения, которые удалось выделить."
+		} else {
+			result.Speech = "Не получилось сохранить это в постоянную память. Попробуй сказать ещё раз."
 		}
 	}
 	if source != "adult" && source != "family" {

@@ -149,6 +149,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		timestamps := stat.GetTimestamps()
 		reported := func(value string) bool { return value != "" && value != "0" }
 		slog.Info("native_playback_status", "request", requestTag(stat.GetRequestMessageId()), "error_class", kind, "playback_reported", reported(timestamps.GetOnSoundPlayerBeginTime()) || reported(timestamps.GetOnPlayerBegin()), "finished_reported", reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd()))
+		sampleMasterVolume(requestTag(stat.GetRequestMessageId()), "playback_status")
 	}
 	var req *request.TAliceRequestProto
 	switch f.Kind() {
@@ -167,6 +168,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		if id == "" {
 			return n.up(ctx, k, data)
 		}
+		sampleMasterVolume(requestTag(id), "request_start")
 		scope := "connection:" + n.connectionScope
 		if id := req.GetApplication().GetDeviceId(); id != "" {
 			scope = "device:" + id

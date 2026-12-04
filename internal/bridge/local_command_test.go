@@ -61,6 +61,49 @@ func TestLocalCommandDoesNotRunDuringGame(t *testing.T) {
 	}
 }
 
+func TestExplicitCommandsDuringConversation(t *testing.T) {
+	for _, child := range []bool{false, true} {
+		c := &testLocalCommand{}
+		e := &Engine{LocalCommand: c, Companion: companion.New(), ExplicitConversations: true,
+			DialogueClassifier: classifierFunc(func(context.Context, []llm.Message, bool) (string, error) {
+				return `{"mode":"continue","kind":"game","model":"luna","effort":"none","ack":""}`, nil
+			})}
+		ctx := dialogue.WithSpeaker(t.Context(), "test")
+		e.conversationModes.apply(ctx, "start", child)
+		// Use the real light-shaped utterance with a matching test handler.
+		c2 := &lightTestCommand{}
+		e.LocalCommand = c2
+		for _, text := range []string{"Выключи свет", "Алиса включи свет"} {
+			d := e.Decide(ctx, text)
+			if d.Source != "local_command" || !d.keepDialogue || c2.ran != 0 {
+				t.Fatalf("child=%v text=%q decision=%+v", child, text, d)
+			}
+		}
+		for _, text := range []string{"Алиса включи сказки", "Включи сказки про Конни"} {
+			d := e.Decide(ctx, text)
+			if d.Route != "yandex" || d.Source != "fairytale_playback" || !d.keepDialogue {
+				t.Fatalf("child=%v text=%q decision=%+v", child, text, d)
+			}
+		}
+		if d := e.Decide(ctx, "давай сочиним сказку про свет"); d.Route != "llm" {
+			t.Fatalf("fiction escaped: %+v", d)
+		}
+	}
+}
+
+type lightTestCommand struct{ ran int }
+
+func (c *lightTestCommand) Match(_ context.Context, text string) (string, error) {
+	if text == "Выключи свет" || text == "Алиса включи свет" {
+		return "light", nil
+	}
+	return "", nil
+}
+func (c *lightTestCommand) Run(context.Context, string) (string, error) {
+	c.ran++
+	return "готово", nil
+}
+
 func TestExecutableCommandRejectsOversizedOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "handler")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nhead -c 5000 /dev/zero\n"), 0700); err != nil {

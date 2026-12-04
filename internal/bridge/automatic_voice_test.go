@@ -24,6 +24,10 @@ func TestAutomaticVoiceRespectsAudienceAndDisabledMarkup(t *testing.T) {
 			if strings.Contains(instructions, "постоянный голос — kostya") != tc.male {
 				t.Fatal("incorrect default voice")
 			}
+			child := tc.enabled && tc.age.mode == ageChild
+			if strings.Contains(instructions, "постоянный голос — oksana") != child {
+				t.Fatal("incorrect child default voice")
+			}
 			if strings.Contains(instructions, "Автоматически передавай уместные эмоции") != tc.enabled {
 				t.Fatal("incorrect emotional speech policy")
 			}
@@ -32,7 +36,7 @@ func TestAutomaticVoiceRespectsAudienceAndDisabledMarkup(t *testing.T) {
 			if r.Answer != "Готов." {
 				t.Fatal("markup in displayed answer")
 			}
-			if strings.Contains(r.speech, `voice="kostya"`) != tc.male {
+			if strings.Contains(r.speech, `voice="kostya"`) != tc.male || strings.Contains(r.speech, `voice="oksana"`) != child {
 				t.Fatalf("speech=%q", r.speech)
 			}
 			const explicit = `<speaker voice="jane">Готова.`

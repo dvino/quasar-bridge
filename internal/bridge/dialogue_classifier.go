@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -107,6 +108,9 @@ func fastDialogueIntent(text string, active bool) (dialogueClassification, bool)
 	return dialogueClassification{}, false
 }
 
+var explicitLightCommand = regexp.MustCompile(`^(?:алиса[ ,]+)?(?:пожалуйста[ ,]+)?(?:включи|выключи|зажги|погаси|потуши|отключи)\s+`)
+var explicitFairytalePlayback = regexp.MustCompile(`^(?:алиса[ ,]+)?(?:пожалуйста[ ,]+)?(?:включи|поставь|запусти)\s+(?:сказку|сказки)(?:\s+.*)?$`)
+
 // semanticConversation runs before the initial streaming envelope. On a
 // classifier failure an existing session remains active; a new one is not
 // guessed. Device actions keep their existing handlers and do not erase memory.
@@ -120,12 +124,15 @@ func (e *Engine) semanticConversation(ctx context.Context, text string, child bo
 		}
 		state, history = e.Companion.ClassificationContext(key)
 	}
-	// Never interpret fiction in an active game as a local command.
-	if !(wasActive && entry.child) {
+	// In games only explicit imperatives may reach the local command matcher.
+	if !(wasActive && entry.child) || explicitLightCommand.MatchString(companionText(text)) {
 		if d, ok := e.matchLocalCommand(ctx, text); ok {
 			d.keepDialogue = wasActive
 			return d, true
 		}
+	}
+	if explicitFairytalePlayback.MatchString(companionText(text)) {
+		return RouteDecision{Route: "yandex", Source: "fairytale_playback", keepDialogue: wasActive}, true
 	}
 	if d, ok := e.semanticDeviceCommand(ctx, text); ok {
 		d.keepDialogue = wasActive

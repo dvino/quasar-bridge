@@ -27,7 +27,10 @@ func voiceAudience(mode voiceAge, adultMale bool) string {
 	return string(mode)
 }
 
-// Only the explicit, confident age decision counts; scores list alternatives.
+// A high-confidence simple decision wins. Some stations report a low simple
+// confidence even with a strong child score; accept that combination only when
+// both age alternatives are present and the child score is at least 0.60.
+// These are age hints, not identification or authentication.
 func classifiedVoiceAge(c *common.TBiometryClassification) voiceAge {
 	if c == nil {
 		return ageUnknown
@@ -43,6 +46,10 @@ func classifiedVoiceAge(c *common.TBiometryClassification) voiceAge {
 		}
 		found = true
 		if r.GetConfidence() != common.TBiometryClassification_high {
+			if r.GetConfidence() == common.TBiometryClassification_low && r.GetClassName() == "child" && strongChildScores(c) {
+				mode = ageChild
+				continue
+			}
 			return ageUnknown
 		}
 		switch r.GetClassName() {
@@ -55,6 +62,28 @@ func classifiedVoiceAge(c *common.TBiometryClassification) voiceAge {
 		}
 	}
 	return mode
+}
+
+func strongChildScores(c *common.TBiometryClassification) bool {
+	child, adult := false, false
+	for _, score := range c.GetScores() {
+		if score.GetTag() != "children" {
+			continue
+		}
+		switch score.GetClassName() {
+		case "child":
+			if child || !(score.GetConfidence() >= 0.60 && score.GetConfidence() <= 1) {
+				return false
+			}
+			child = true
+		case "adult":
+			if adult || !(score.GetConfidence() >= 0 && score.GetConfidence() <= 0.40) {
+				return false
+			}
+			adult = true
+		}
+	}
+	return child && adult
 }
 
 // Caller holds n.mu. Never reuse an unmatched or late result.

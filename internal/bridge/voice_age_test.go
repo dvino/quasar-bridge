@@ -38,6 +38,35 @@ func TestClassifiedVoiceAge(t *testing.T) {
 		t.Fatal("ambiguous decision accepted")
 	}
 }
+func TestLowConfidenceChildRequiresStrongConsistentScores(t *testing.T) {
+	classification := func(simple string, child, adult float64) *common.TBiometryClassification {
+		return &common.TBiometryClassification{
+			Simple: []*common.TBiometryClassification_TClassificationSimple{{ClassName: proto.String(simple), Tag: proto.String("children"), Confidence: common.TBiometryClassification_low.Enum()}},
+			Scores: []*common.TBiometryClassification_TClassificationResult{
+				{ClassName: proto.String("child"), Tag: proto.String("children"), Confidence: proto.Float64(child)},
+				{ClassName: proto.String("adult"), Tag: proto.String("children"), Confidence: proto.Float64(adult)},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		c    *common.TBiometryClassification
+		want voiceAge
+	}{
+		{"observed", classification("child", 0.967, 0.033), ageChild},
+		{"recent_attempt", classification("child", 0.820299, 0.179701), ageChild},
+		{"weaker", classification("child", 0.59, 0.41), ageUnknown},
+		{"conflicting", classification("adult", 0.99, 0.01), ageUnknown},
+		{"invalid", classification("child", 1.1, -0.1), ageUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifiedVoiceAge(tc.c); got != tc.want {
+				t.Fatalf("got %s want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAgePromptAndConversationIsolation(t *testing.T) {
 	base := dialogue.WithSpeaker(t.Context(), "station")
 	e := &Engine{}

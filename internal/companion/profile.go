@@ -163,6 +163,27 @@ func (p Profile) ModelContext(input string, history []llm.Message) string {
 	return p.selectContext(input, history)
 }
 
+// allContext is used only for an explicit request for the child's profile.
+func (p Profile) allContext() string {
+	selected := Profile{Base: p.Base}
+	for _, m := range p.Modules {
+		if m.Scope != "adult" {
+			selected.Modules = append(selected.Modules, Module{ID: m.ID, Content: m.Content})
+		}
+	}
+	raw, _ := json.Marshal(struct {
+		Profile Profile `json:"profile_data"`
+	}{selected})
+	return string(raw)
+}
+
+func asksAboutOwnProfile(input string) bool {
+	t := strings.ToLower(input)
+	self := strings.Contains(t, "обо мне") || strings.Contains(t, "про меня") || strings.Contains(t, "о мне")
+	memory := strings.Contains(t, "знаешь") || strings.Contains(t, "помнишь") || strings.Contains(t, "запомнил") || strings.Contains(t, "информаци") || strings.Contains(t, "сведения")
+	return self && memory
+}
+
 // SharedContext excludes the personal base and all non-family modules. Sharing
 // pet facts never shares conversation history or a child's preferences.
 func (p Profile) SharedContext(input string, history []llm.Message) string {
