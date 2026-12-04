@@ -149,7 +149,7 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		}
 		return Resolution{Route: "llm", Answer: "Начинаем новый разговор."}, nil
 	}
-	if ((route != "llm" && route != "home") && !decision.keepDialogue) || (snapshot.Route != "" && snapshot.Route != route) {
+	if !decision.keepDialogue && ((route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route)) {
 		if !e.dialogue().Clear(ctx, ticket) {
 			return Resolution{Route: route}, context.Canceled
 		}

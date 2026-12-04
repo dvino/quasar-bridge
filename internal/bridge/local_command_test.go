@@ -91,6 +91,30 @@ func TestExplicitCommandsDuringConversation(t *testing.T) {
 	}
 }
 
+func TestLocalCommandPreservesActiveDialogueHistory(t *testing.T) {
+	ctx := dialogue.WithSpeaker(t.Context(), "family")
+	e := &Engine{LocalCommand: &lightTestCommand{}, Dialogue: dialogue.New(dialogue.DefaultConfig()), ExplicitConversations: true,
+		DialogueClassifier: classifierFunc(func(context.Context, []llm.Message, bool) (string, error) {
+			return `{"mode":"continue","kind":"game","model":"luna","effort":"none","ack":""}`, nil
+		})}
+	_, _, ticket := e.dialogue().Start(ctx)
+	if !e.dialogue().CommitRoute(ctx, ticket, "llm", "Вопрос", "Ответ", false) {
+		t.Fatal("could not seed dialogue")
+	}
+	e.conversationModes.apply(ctx, "start", true)
+	d := e.Decide(ctx, "Выключи свет")
+	if !d.keepDialogue {
+		t.Fatal("dialogue was not marked for preservation")
+	}
+	if _, err := e.ResolveDecision(ctx, "Выключи свет", d); err != nil {
+		t.Fatal(err)
+	}
+	_, snapshot, _ := e.dialogue().Start(ctx)
+	if len(snapshot.Messages) != 2 || snapshot.Messages[0].Content != "Вопрос" || snapshot.Messages[1].Content != "Ответ" {
+		t.Fatalf("history lost: %+v", snapshot.Messages)
+	}
+}
+
 type lightTestCommand struct{ ran int }
 
 func (c *lightTestCommand) Match(_ context.Context, text string) (string, error) {
