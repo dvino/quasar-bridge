@@ -206,7 +206,8 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			n.mu.Lock()
 			n.wakeGeneration++
 			wakeGeneration = n.wakeGeneration
-			if tag == "" && auto && n.continuation.scope == scope && time.Now().Before(n.continuation.until) {
+			inherited := auto && n.continuation.scope == scope && n.continuation.tag != "" && time.Now().Before(n.continuation.until)
+			if inherited {
 				tag = n.continuation.tag
 			}
 			n.continuation = wakeContinuation{}
@@ -214,7 +215,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			if tag != "" {
 				pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
 			}
-			slog.Info("native_voice_source", "request", requestTag(id), "event", source.GetEvent().String(), "followup", auto, "tagged", tag != "")
+			slog.Info("native_voice_source", "request", requestTag(id), "event", source.GetEvent().String(), "followup", auto, "tagged", tag != "", "wake_inherited", inherited)
 		}
 		pctx = reply.WithPolicy(pctx)
 		playerState := nativePlaybackState(req)

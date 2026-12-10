@@ -814,6 +814,9 @@ func TestExclusiveWakeContinuationOnlyForAutomaticListening(t *testing.T) {
 	}
 	send := func(id string, event eventsource.TEventSource_EEvent, want string) {
 		req := &request.TAliceRequestProto{EventSource: &eventsource.TEventSource{Event: event}, Request: &request.TAliceRequestProto_TRequest{Event: &common.TEvent{}}}
+		if event == eventsource.TEventSource_AutoListen {
+			req.EventSource.Id = new("station-generated-id")
+		}
 		input := &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: id}, Event: &client.TClientMessage_TEvent_VoiceInput{VoiceInput: req}}
 		if err := n.Client(ctx, websocket.MessageBinary, aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: input}})); err != nil {
 			t.Fatal(err)
