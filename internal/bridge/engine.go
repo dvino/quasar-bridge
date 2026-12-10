@@ -453,6 +453,11 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
 	exclusiveVoice := voiceInput && e.ExclusiveWakeWord != ""
 	if exclusiveVoice && wakewordTag != stationWakewordTag(e.ExclusiveWakeWord) {
+		// The configured local command adapter handles explicitly recognized
+		// device controls independently of which assistant was invoked.
+		if decision, ok := e.matchLocalCommand(ctx, text); ok {
+			return decision
+		}
 		return RouteDecision{Route: "yandex", Source: "exclusive_wake_word"}
 	}
 	if _, ok := configvoice.DiagnosticsCommand(text); ok {

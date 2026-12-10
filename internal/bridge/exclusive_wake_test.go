@@ -39,3 +39,20 @@ func TestExclusiveWakeWordKeepsAliceAndChatGPTSeparate(t *testing.T) {
 		t.Fatalf("text query unexpectedly restricted: %+v", got)
 	}
 }
+
+func TestExclusiveWakeAllowsRecognizedLocalLightCommands(t *testing.T) {
+	c := &lightTestCommand{}
+	e := &Engine{ExclusiveWakeWord: "яндекс", LocalCommand: c}
+	ctx := dialogue.WithSpeaker(context.WithValue(t.Context(), voiceInputKey{}, true), "fixture")
+	d := e.Decide(ctx, "Выключи свет")
+	if d.Source != "local_command" || c.ran != 0 {
+		t.Fatalf("light route: %+v, runs=%d", d, c.ran)
+	}
+	r, err := e.ResolveDecision(ctx, "Выключи свет", d)
+	if err != nil || c.ran != 1 || r.Answer != "готово" {
+		t.Fatalf("light execution: %+v err=%v runs=%d", r, err, c.ran)
+	}
+	if d := e.Decide(ctx, "какая погода"); d.Route != "yandex" {
+		t.Fatalf("ordinary Alice request: %+v", d)
+	}
+}
